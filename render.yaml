@@ -1,0 +1,11 @@
+# Render blueprint — deploy this project with a few clicks.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: collaborative-code-editor
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    autoDeploy: true
+    healthCheckPath: /health

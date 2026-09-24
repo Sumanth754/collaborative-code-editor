@@ -1,17 +1,28 @@
 {
-  "name": "collaborative-editor-backend",
-  "version": "1.0.0",
-  "description": "Backend server for the real-time collaborative code editor.",
-  "main": "server.js",
+  "name": "collaborative-code-editor",
+  "version": "2.0.0",
+  "description": "Real-time collaborative code editor — React frontend, Node.js + WebSocket backend, diff-match-patch sync.",
+  "license": "MIT",
   "scripts": {
-    "start": "node server.js"
+    "dev": "concurrently -k -n server,client -c blue,green \"node server.js\" \"vite\"",
+    "dev:client": "vite",
+    "dev:server": "node server.js",
+    "build": "vite build",
+    "start": "node server.js",
+    "test": "node --test test/editor.test.js"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "dependencies": {
     "diff-match-patch": "^1.0.5",
     "express": "^4.18.2",
     "ws": "^8.12.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.2.0",
+    "prismjs": "^1.29.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-simple-code-editor": "^0.14.1",
+    "vite": "^5.4.8"
   }
 }

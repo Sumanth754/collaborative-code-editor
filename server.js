@@ -1,68 +1,117 @@
+const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
-const { WebSocketServer } = require('ws');
+const { WebSocketServer, WebSocket } = require('ws');
 const { diff_match_patch } = require('diff-match-patch');
 
-const app = express();
-const server = http.createServer(app);
-const wss = new WebSocketServer({ port: 8089 });
-
-// Initialize the diff-match-patch instance
+const PORT = Number(process.env.PORT) || 8088;
+const WS_PATH = process.env.WS_PATH || '/ws';
 const dmp = new diff_match_patch();
 
-// This will be our "master" document state on the server.
+// The server is the single source of truth for the document.
 let masterDocument = 'Welcome to the Collaborative Code Editor!\n\nStart typing here...';
 
+const app = express();
+app.use(express.static(path.join(__dirname, 'dist')));
+
+app.get('/health', (req, res) => {
+  res.json({ ok: true, clients: wss.clients.size, documentLength: masterDocument.length });
+});
+
+// SPA fallback: serve index.html for any route once the frontend is built.
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, 'dist', 'index.html'), (err) => {
+    if (err) {
+      res.status(404).send(
+        'Frontend not built yet. Run `npm install` then `npm run dev` (for development) or `npm run build && npm start` (for production).'
+      );
+    }
+  });
+});
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: WS_PATH });
+
+// ws -> { id, name }
+const clients = new Map();
+
+function sendToOthers(payload, exceptWs) {
+  const message = JSON.stringify(payload);
+  wss.clients.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN && client !== exceptWs) {
+      client.send(message);
+    }
+  });
+}
+
+function broadcastAll(payload) {
+  const message = JSON.stringify(payload);
+  wss.clients.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(message);
+    }
+  });
+}
+
+function broadcastPresence() {
+  const users = Array.from(clients.values());
+  broadcastAll({ type: 'presence', users });
+}
+
 wss.on('connection', (ws) => {
-  // 1. A new client has connected.
-  console.log('Client connected');
+  const info = { id: crypto.randomUUID(), name: 'Anonymous' };
+  clients.set(ws, info);
 
-  // 2. Send the current master document to the newly connected client.
-  ws.send(JSON.stringify({ type: 'full-document', content: masterDocument }));
+  ws.send(JSON.stringify({ type: 'full-document', content: masterDocument, clientId: info.id }));
+  broadcastPresence();
+  console.log(`[+] ${info.name} connected (${clients.size} online)`);
 
-  ws.on('message', (message) => {
+  ws.on('message', (raw) => {
+    let data;
     try {
-      const data = JSON.parse(message);
+      data = JSON.parse(raw);
+    } catch {
+      console.error('Invalid JSON received:', raw);
+      return;
+    }
 
-      // 3. A client has sent a patch.
-      if (data.type === 'patch') {
+    if (data.type === 'join') {
+      info.name = String(data.name || 'Anonymous').slice(0, 30);
+      broadcastPresence();
+    } else if (data.type === 'patch') {
+      try {
         const patches = dmp.patch_fromText(data.patch);
-        
-        // 4. Apply the patch to the master document.
-        const [newMasterDocument, results] = dmp.patch_apply(patches, masterDocument);
-
-        // Check if the patch applied cleanly
-        if (results.every(result => result === true)) {
-          masterDocument = newMasterDocument;
-          console.log('Patch applied successfully. Broadcasting to other clients.');
-
-          // 5. Broadcast the patch to ALL connected clients.
-          // The server is the single source of truth.
-          wss.clients.forEach((client) => {
-            if (client.readyState === ws.OPEN) {
-              client.send(JSON.stringify({ type: 'patch', patch: data.patch }));
-            }
-          });
+        const [next, results] = dmp.patch_apply(patches, masterDocument);
+        if (results.every((ok) => ok === true)) {
+          masterDocument = next;
+          // Send to the OTHER clients only — the sender already applied the
+          // change locally, so echoing it back would double-apply it.
+          sendToOthers({ type: 'patch', patch: data.patch, clientId: data.clientId }, ws);
         } else {
-          console.error('Patch application failed. Results:', results);
-          // In a real-world app, you might want to send a "resync" event here.
+          // The sender's document drifted from the master — ask it to resync.
+          ws.send(JSON.stringify({ type: 'resync' }));
         }
+      } catch (error) {
+        console.error('Could not apply patch:', error.message);
       }
-    } catch (error) {
-      console.error('Failed to process message:', error);
+    } else if (data.type === 'sync-request') {
+      // A client that got confused asks for the authoritative document.
+      ws.send(JSON.stringify({ type: 'full-document', content: masterDocument }));
     }
   });
 
   ws.on('close', () => {
-    console.log('Client disconnected');
+    clients.delete(ws);
+    broadcastPresence();
+    console.log(`[-] disconnected (${clients.size} online)`);
   });
 
   ws.on('error', (error) => {
-    console.error('WebSocket error:', error);
+    console.error('WebSocket error:', error.message);
   });
 });
 
-const PORT = 8088;
 server.listen(PORT, () => {
-  console.log(`Server is running on http://localhost:${PORT} and WebSocket is on port 8089`);
+  console.log(`Server running on http://localhost:${PORT} (WebSocket path: ${WS_PATH})`);
 });
